@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>席替えアンケート - Student Survey</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="/socket.io/socket.io.js"></script>
+    <style>
+        body { padding-bottom: 100px; }
+        .survey-container { max-width: 600px; margin: 0 auto; padding: 20px; }
+        .seat { width: 50px; height: 50px; font-size: 0.8rem; border-radius: 8px; font-weight: 700; }
+        .seat.rating-5 { background: #059669; color: white; border-color: #047857; }
+        .seat.rating-4 { background: #10b981; color: white; border-color: #059669; }
+        .seat.rating-3 { background: #ffffff; color: #64748b; border-color: #e2e8f0; }
+        .seat.rating-2 { background: #f97316; color: white; border-color: #ea580c; }
+        .seat.rating-1 { background: #ef4444; color: white; border-color: #dc2626; }
+        
+        .rating-legend {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 8px;
+            margin-bottom: 20px;
+        }
+        .legend-box {
+            text-align: center;
+            font-size: 0.7rem;
+            padding: 8px 4px;
+            border-radius: 6px;
+            color: white;
+            font-weight: 600;
+        }
+        
+        .floating-button {
+            position: fixed;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 90%;
+            max-width: 500px;
+            z-index: 100;
+        }
+
+        .input-card { margin-bottom: 20px; }
+        .guide { font-size: 0.85rem; background: #eff6ff; color: #1d4ed8; padding: 12px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #dbeafe; }
+    </style>
+</head>
+<body>
+    <div class="survey-container">
+        <header>
+            <div class="logo">
+                <span class="icon">📝</span>
+                <h1>席替えアンケート</h1>
+            </div>
+        </header>
+
+        <div id="status-message" class="card glass">
+            <h2>アンケート開始をお待ちください</h2>
+            <p>先生がアンケートを開始すると、ここに座席表が表示されます。</p>
+        </div>
+
+        <div id="survey-content" class="hidden">
+            <div class="card glass input-card">
+                <div class="field">
+                    <label>出席番号</label>
+                    <input type="number" id="attendance" placeholder="例: 15">
+                </div>
+                <div class="field" style="margin-top:12px;">
+                    <label>名前</label>
+                    <input type="text" id="student-name" placeholder="例: 山田 太郎">
+                </div>
+            </div>
+
+            <div class="guide">
+                座席をタップして希望度を選んでください。
+            </div>
+
+            <div class="rating-legend">
+                <div class="legend-box" style="background:#ef4444">1:嫌</div>
+                <div class="legend-box" style="background:#f97316">2</div>
+                <div class="legend-box" style="background:#e2e8f0; color:#64748b">3:普通</div>
+                <div class="legend-box" style="background:#10b981">4</div>
+                <div class="legend-box" style="background:#059669">5:最高</div>
+            </div>
+
+            <div class="grid-workspace glass" style="padding: 20px; min-height: auto;">
+                <div class="classroom-front">教卓 / 前</div>
+                <div id="survey-grid" class="grid-canvas"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="submit-area" class="floating-button hidden">
+        <button id="btn-submit" class="btn primary large">回答を送信する</button>
+    </div>
+
+    <script>
+        const socket = io();
+        let currentLayout = null;
+        let ratings = []; // Map of grid index -> rating (1-5)
+
+        socket.on('init-state', (state) => {
+            if (state.isSurveyOpen) {
+                showSurvey(state.classroomLayout);
+            }
+        });
+
+        socket.on('survey-opened', (layout) => {
+            showSurvey(layout);
+        });
+
+        socket.on('survey-closed', () => {
+            location.reload();
+        });
+
+        function showSurvey(layout) {
+            currentLayout = layout;
+            document.getElementById('status-message').classList.add('hidden');
+            document.getElementById('survey-content').classList.remove('hidden');
+            document.getElementById('submit-area').classList.remove('hidden');
+            renderGrid(layout);
+        }
+
+        function renderGrid(layout) {
+            const grid = document.getElementById('survey-grid');
+            grid.style.gridTemplateColumns = `repeat(${layout.cols}, 50px)`;
+            grid.innerHTML = '';
+            
+            // Initial ratings: 3 for all existing seats
+            ratings = new Array(layout.grid.length).fill(3);
+
+            layout.grid.forEach((seat, idx) => {
+                const el = document.createElement('div');
+                el.className = 'seat';
+                if (!seat.exists) {
+                    el.classList.add('empty');
+                } else {
+                    el.classList.add('exists', 'rating-3');
+                    el.innerHTML = `<span>3</span>`;
+                    el.addEventListener('click', () => cycleRating(idx, el));
+                }
+                grid.appendChild(el);
+            });
+        }
+
+        function cycleRating(idx, el) {
+            const order = [3, 4, 5, 1, 2];
+            const current = ratings[idx];
+            const next = order[(order.indexOf(current) + 1) % order.length];
+            
+            el.classList.remove(`rating-${current}`);
+            el.classList.add(`rating-${next}`);
+            el.innerHTML = `<span>${next}</span>`;
+            ratings[idx] = next;
+        }
+
+        document.getElementById('btn-submit').addEventListener('click', () => {
+            const attendance = document.getElementById('attendance').value;
+            const name = document.getElementById('student-name').value;
+
+            if (!attendance || !name) return alert('出席番号と名前を入力してください。');
+
+            // Extract only ratings for existing seats (as expected by solver)
+            const activeRatings = currentLayout.grid
+                .map((s, i) => s.exists ? ratings[i] : null)
+                .filter(r => r !== null);
+
+            socket.emit('student-submit', {
+                attendance: parseInt(attendance),
+                name: name,
+                scores: activeRatings
+            });
+
+            document.getElementById('survey-content').innerHTML = `
+                <div class="card glass" style="text-align:center; padding: 40px;">
+                    <h2 style="color:var(--accent)">送信完了！</h2>
+                    <p>回答を受け付けました。先生の指示をお待ちください。</p>
+                </div>
+            `;
+            document.getElementById('submit-area').classList.add('hidden');
+        });
+    </script>
+</body>
+</html>
